@@ -82,10 +82,11 @@ struct CatalogComponentView: View {
     }
 
     private var countdownCard: some View {
-        CatalogGroup("CountdownCard — .active / .ended") {
+        CatalogGroup("CountdownCard — .active / .ended / time nil") {
             VStack(alignment: .leading, spacing: .ds(.p12)) {
                 CountdownCard(title: "title", subtitle: "sub-title", time: "00:00:00")
                 CountdownCard(title: "title", subtitle: "sub-title", time: "00:00:00", status: .ended)
+                CountdownCard(title: "title", subtitle: "sub-title", time: nil)
             }
         }
     }

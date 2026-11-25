@@ -39,8 +39,8 @@ struct VideoCountdownCard: View {
             CountdownCard(
                 title: Self.title,
                 subtitle: isEnded ? Self.expiredMessage : Self.activeMessage,
-                // 기한을 모르면(nil) 시간 표기를 비운다 — 카운트다운 없는 정적 카드.
-                time: remaining.map(Self.formatted) ?? "",
+                // 기한을 모르면(nil) 시간 줄을 통째로 숨긴다 — «이 시간이 지나면» 이 가리킬 시간이 없다(HLT-44).
+                time: remaining.map(Self.formatted),
                 status: isEnded ? .ended : .active
             )
         }
@@ -66,6 +66,8 @@ struct VideoCountdownCard: View {
             isExpired: false,
             onTap: {}
         )
+        // 남은 시간 조회 실패 — 제목 줄만 남는다.
+        VideoCountdownCard(expiresAt: nil, isExpired: false, onTap: {})
         VideoCountdownCard(expiresAt: nil, isExpired: true, onTap: {})
     }
     .padding(.ds(.p20))

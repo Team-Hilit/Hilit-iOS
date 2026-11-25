@@ -442,7 +442,7 @@ Domain 추가분에 `TranscriptSegment`·`TranscriptWord`(서버 타임스탬프
 - `.insufficientAnalysis` → 분석 부족 분기 + 채점된 카드만
 - 툴팁은 선택 카드 것만 — 해상도 안내 카드 → 1줄, 레드플래그 3건 카드 → 3줄, 안내 없는 카드 → 느낌표·툴팁 없음
 - `video.expired == true` / `url == nil` / 형식 오류 → `playableVideoURL == nil`
-- `video/expiry` 첫 조회 실패 → 카운트다운 숨김(재생은 유지), 재조회 실패는 받은 값 유지 · `expired == true` → `playableVideoURL == nil` · 재생할 영상 없으면 조회 안 함
+- `video/expiry` 첫 조회 실패 → 카운트다운 줄 통째 숨김 — 제목 줄만(재생은 유지), 재조회 실패는 받은 값 유지 · `expired == true` → `playableVideoURL == nil` · 재생할 영상 없으면 조회 안 함
 - 하이라이트 탭 → 시트 present, `tone` 매핑(`"GOOD"`→`.good`, 미지값→`.unknown`)
 - 범위 밖 `startIndex/endIndex` → 시트 미present (크래시 없음)
 - 해상도 낮음 카드 → 탭 대상 없음
