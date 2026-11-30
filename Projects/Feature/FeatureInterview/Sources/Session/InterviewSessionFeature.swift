@@ -93,7 +93,7 @@ public struct InterviewSessionFeature {
         /// 답변 제출·질문 스트림의 경로 파라미터 — 준비 화면과 같은 세션이다.
         public let sessionId: Int
         /// READY 폴링이 동봉한 요약 질문 — 첫 asking 재생(base64 mp3)에 쓴다.
-        /// 재개 진입은 readiness 를 건너뛰어 요약 질문 자체가 없다(nil) — 첫 재생부터 스트림이다.
+        /// 재개 진입은 질문 준비 폴링 없이 confirmResume 의 질문으로 시작해 요약 질문 자체가 없다(nil) — 첫 재생부터 스트림이다.
         public let summaryQuestion: SummaryQuestion?
 
         public var phase: Phase = .asking
@@ -119,6 +119,13 @@ public struct InterviewSessionFeature {
         public var questionAudioStartedAt: Int?
         public var questionAudioEndedAt: Int?
         public var answerStartedAt: Int?
+        /// 이번 답변 턴에서 사용자 발화가 감지됐다(진폭 8% 이상 연속 2버퍼 — [[interview#음성 캡처]]) —
+        /// «답변 완료하기» 노출 조건. 답변 진입(`questionPlaybackFinished`)마다 리셋하고, 침묵이 와도 되돌리지 않는다
+        /// (말을 마친 사용자는 침묵 상태에서 버튼을 눌러야 한다).
+        public var hasDetectedSpeech = false
+        /// 마이크 캡처 시작 실패(권한 거부·세션 구성 실패 등) — 발화를 감지할 수 없으니 «답변 완료하기» 를
+        /// 상시 노출로 돌린다(버튼이 영영 안 나와 갇히는 것을 막는 폴백). 세션 수명 동안 유지한다.
+        public var isMicCaptureFailed = false
         /// 중복 제출 가드 (ANSWER_ALREADY_SUBMITTED 예방).
         public var isSubmitting = false
         /// 질문 재생 실패 1회 재시도 가드 — 질문이 바뀌면 리셋.
@@ -156,6 +163,10 @@ public struct InterviewSessionFeature {
         /// 백그라운드도 막는다 — 동결의 held save 가 이탈의 clear 뒤에 남으면 죽은 세션이 홈에 되살아난다.
         /// 동결(`isInterrupted`)과 겸용하지 않는 이유: 복귀 판정이 그걸 «재개 후보» 로 읽는다(스펙 ③).
         public var isAbandoning = false
+
+        /// «답변 완료하기» 를 보여도 되는가 — 발화가 감지됐거나, 마이크가 죽어 감지 자체가 불가능할 때.
+        /// phase(answering) 조건은 View 가 따로 건다.
+        public var canCompleteAnswer: Bool { hasDetectedSpeech || isMicCaptureFailed }
 
         /// 최종 카운트다운 잔여 초 — 상한까지 남은 시간.
         public var countdownRemaining: Int {
@@ -230,6 +241,10 @@ public struct InterviewSessionFeature {
             case questionPlaybackFinished
             /// 질문 TTS 재생 실패 — 같은 질문 1회 재시도(TTS 재생성) 후 네트워크 실패 처리.
             case questionPlaybackFailed
+            /// 답변 구간 발화 감지(`SpeechCaptureEvent.speechStarted`) — «답변 완료하기» 노출 조건.
+            case speechDetected
+            /// 마이크 캡처 시작 실패(`SpeechCaptureEvent.captureFailed`) — 발화 감지가 불가능하니 버튼을 상시 노출로 돌린다.
+            case micCaptureFailed
             /// 8분 해금 토스트 유지 시간 경과.
             case exitNoticeExpired
             /// 답변 제출 성공 — 다음 질문 재생 또는 세션 종료(endType) 분기.
@@ -340,9 +355,9 @@ extension InterviewSessionFeature {
             guard !state.hasStarted else { return .none }
             state.hasStarted = true
             let sessionId = state.sessionId
-            // 프리뷰 확보 → 녹화 시작 순서를 한 effect 로 잇는다 — 재개 직행(readiness 생략)은 프리뷰가
-            // 아직 없어서 병렬이면 startRecording 이 «프리뷰 세션 없음» 으로 죽는다. startPreview 는
-            // 멱등이라 일반 진입(핸들 보유)에선 즉시 반환된다.
+            // 프리뷰 확보 → 녹화 시작 순서를 한 effect 로 잇는다 — 준비 화면이 프리뷰를 못 열고 넘어온 경우
+            // (장치 실패 등 — 시작 게이트는 프리뷰를 보지 않는다)엔 프리뷰가 아직 없어서 병렬이면 startRecording 이
+            // «프리뷰 세션 없음» 으로 죽는다. startPreview 는 멱등이라 핸들이 있으면 즉시 반환된다.
             // 타임라인 정렬(스펙 §①): 녹화 시작 완료 → 세션 시계 시드 → 첫 질문. 시계·재생은 recordingStarted 가 연다.
             return .run { send in
                 await send(.inner(.previewStarted(recordingClient.startPreview())))
@@ -429,6 +444,7 @@ extension InterviewSessionFeature {
         case .questionPlaybackFinished:
             guard state.phase == .asking else { return .none }
             state.phase = .answering
+            state.hasDetectedSpeech = false   // 질문마다 처음부터 — 버튼은 이번 턴 발화가 잡혀야 나온다
             state.questionAudioEndedAt = state.elapsedSeconds
             state.answerStartedAt = state.elapsedSeconds
             // AI 발화가 끝났으니 세션 오디오를 되살린 뒤(무음 해제) 답변 구간 m4a 기록을 연다
@@ -446,6 +462,16 @@ extension InterviewSessionFeature {
             // 같은 questionId 재호출 = 서버가 TTS 를 처음부터 재생성한다([[api#Interview]] 스트리밍 규약).
             state.hasRetriedPlayback = true
             return playCurrentQuestion(state)
+
+        case .speechDetected:
+            // 감지기는 답변 구간에만 열려 있지만, 닫힘 직후 도착한 잔광(제출·상한 전환 뒤)은 여기서 한 번 더 거른다.
+            guard state.phase == .answering else { return .none }
+            state.hasDetectedSpeech = true
+            return .none
+
+        case .micCaptureFailed:
+            state.isMicCaptureFailed = true
+            return .none
 
         case .exitNoticeExpired:
             guard state.toast == .exitUnlocked else { return .none }
@@ -509,8 +535,8 @@ extension InterviewSessionFeature {
         return .merge(
             sessionClock(),
             // 세션 오디오는 녹화 성공 시에만 — 합성 입력이 없으면 어차피 포기 경로(스펙 §⑥).
-            // 캡처 구독과 같은 effect 로 묶어 «엔진 먼저» 순서를 보장한다(micCaptureLogging 주석 참조).
-            micCaptureLogging(startsSessionAudio: success, startsMuted: false),
+            // 캡처 구독과 같은 effect 로 묶어 «엔진 먼저» 순서를 보장한다(observeMicCapture 주석 참조).
+            observeMicCapture(startsSessionAudio: success, startsMuted: false),
             playCurrentQuestion(state)
         )
     }
@@ -795,7 +821,8 @@ extension InterviewSessionFeature {
         return try await interviewClient.submitAnswer(sessionId, submission)
     }
 
-    /// 마이크 캡처 검증 로그 — 세션 전구간 구독(State 무변화). STT 도입 시 이벤트를 inner 로 승격한다.
+    /// 마이크 캡처 구독 — 세션 전구간. 발화 시작(`speechStarted`)·캡처 실패는 inner 로 올려 «답변 완료하기»
+    /// 노출을 결정하고, 나머지(레벨·발화 종료)는 로그만 남긴다. 침묵 10초 확정을 도입할 때 `speechEnded` 를 승격한다.
     /// 정지는 코디네이터 stopCaptureDevices + 취소 양쪽.
     ///
     /// `startsSessionAudio` 를 별도 effect 로 떼지 않는 이유: `startSessionAudioRecording` 은 캡처 엔진이
@@ -808,8 +835,8 @@ extension InterviewSessionFeature {
     /// 엔진을 다시 세우며 무음을 되돌리므로(세션 기록 폐기) merge 순서에 따라 풀릴 수 있다 — 엔진을 세운 뒤 여기서 한 번 더 건다.
     /// 재개 재생은 스트림 요청부터 다시 하므로 이 무음이 answering 진입의 해제보다 늦을 일은 없다. 첫 녹화 시작은 기존 순서
     /// 그대로 둔다(같은 레이스가 있으나 HLT-41 범위 밖 — 재생 시작이 요약 mp3 즉시 재생이라 늦은 무음이 답변을 덮을 수 있다).
-    func micCaptureLogging(startsSessionAudio: Bool, startsMuted: Bool) -> Effect<Action> {
-        .run { _ in
+    func observeMicCapture(startsSessionAudio: Bool, startsMuted: Bool) -> Effect<Action> {
+        .run { send in
             let events = await speechClient.startCapture()
             if startsSessionAudio {
                 // 기록 위치는 녹화 원장이 정한 보관 경로 — 앱이 마감 없이 죽어도 다음 실행이 오디오 짝을 찾는다(HLT-78).
@@ -822,10 +849,12 @@ extension InterviewSessionFeature {
                     Self.micLogger.info("입력 레벨 \(decibels, format: .fixed(precision: 1), align: .right(columns: 6)) dBFS")
                 case .speechStarted:
                     Self.micLogger.notice("음성 감지 시작")
+                    await send(.inner(.speechDetected))
                 case .speechEnded:
                     Self.micLogger.notice("음성 감지 종료")
                 case let .captureFailed(reason):
                     Self.micLogger.error("마이크 캡처 시작 실패: \(reason)")
+                    await send(.inner(.micCaptureFailed))
                 }
             }
         }

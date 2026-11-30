@@ -102,7 +102,7 @@ extension InterviewSessionFeature {
         state.pendingRetry = nil
         let resume: Effect<Action> = .merge(
             sessionClock(),
-            micCaptureLogging(startsSessionAudio: cumulativeSeconds != nil, startsMuted: retry == .playQuestion)
+            observeMicCapture(startsSessionAudio: cumulativeSeconds != nil, startsMuted: retry == .playQuestion)
         )
         switch retry {
         case .playQuestion:
