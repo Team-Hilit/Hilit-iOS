@@ -62,16 +62,20 @@ struct InterviewSessionNetworkFailureTests {
         #expect(saved.value?.sessionId == 7)
     }
 
-    @Test("녹화 없는 세션의 실패는 held 를 건드리지 않고 마이크만 내린다")
-    func failureWithoutRecordingKeepsHeld() async {
+    // 영상 없이 진행 중인 세션도 진행 길이를 남겨야 다음 재개의 시계 시드가 8분·12분 상한을 잇는다(동결과 같은 규칙).
+    @Test("녹화 없는 세션의 실패는 시계 raw 축을 진행 길이로 남기고 마이크를 내린다")
+    func failureWithoutRecordingSavesClockProgress() async {
         var state = InterviewSessionFeature.State.fixture(hasStarted: true)
         state.phase = .processingAnswer
+        state.elapsedSeconds = 55
         let submission = AnswerSubmission(questionId: 1, isWrapUp: false)
+        let saved = LockIsolated<HeldSession?>(nil)
         let store = TestStore(initialState: state) { InterviewSessionFeature() }
         store.dependencies.speechClient.finishSessionAudioRecording = { nil }
         store.dependencies.recordingClient.suspendRecording = { _ in nil }
         store.dependencies.speechClient.stopCapture = {}
-        // heldSessionStore.save 미스텁 — 저장하면 unimplemented 가 잡는다.
+        store.dependencies.heldSessionStore.save = { saved.setValue($0) }
+        defer { #expect(saved.value == HeldSession(sessionId: 7, recordedSeconds: 55)) }
 
         await store.send(.inner(.answerSubmissionFailed(.unexpected, submission))) {
             $0.pendingRetry = .submit(submission)
@@ -102,7 +106,7 @@ struct InterviewSessionNetworkFailureTests {
         let saved = LockIsolated<HeldSession?>(nil)
         let store = TestStore(initialState: state) { InterviewSessionFeature() }
         store.dependencies.continuousClock = TestClock()
-        store.dependencies.recordingClient.startRecording = { id in started.withValue { $0.append(id) }; return 98.4 }
+        store.dependencies.recordingClient.startRecording = { id, _ in started.withValue { $0.append(id) }; return 98.4 }
         store.dependencies.recordingClient.sessionAudioURL = { audioURL }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
         store.dependencies.speechClient.startSessionAudioRecording = { url in audioStartedAt.withValue { $0.append(url) } }
@@ -139,9 +143,11 @@ struct InterviewSessionNetworkFailureTests {
         state.elapsedSeconds = 100
         let store = TestStore(initialState: state) { InterviewSessionFeature() }
         store.dependencies.continuousClock = TestClock()
-        store.dependencies.recordingClient.startRecording = { _ in throw RecordingError.startFailed("테스트") }
+        store.dependencies.recordingClient.startRecording = { _, _ in throw RecordingError.startFailed("테스트") }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
-        // startSessionAudioRecording·heldSessionStore.save 미스텁 — 녹화 없이 부르면 unimplemented 가 잡는다.
+        // startSessionAudioRecording 미스텁 — 녹화 없이 부르면 unimplemented 가 잡는다.
+        let saved = LockIsolated<HeldSession?>(nil)
+        store.dependencies.heldSessionStore.save = { saved.setValue($0) }
         store.dependencies.interviewClient.questionAudioStream = { stubAudioStream($0, $1) }
         store.dependencies.speechClient.playStream = { _, _ in finishedPlayback() }
         store.dependencies.speechClient.setSessionAudioMuted = { _ in }
@@ -162,6 +168,7 @@ struct InterviewSessionNetworkFailureTests {
             $0.answerStartedAt = 100
         }
         await store.skipInFlightEffects()
+        #expect(saved.value == HeldSession(sessionId: 7, recordedSeconds: 100))   // 영상 없이 잇는 진행 길이
     }
 
     @Test("제출 실패는 오디오 포함 submission 을 보관하고, 재개는 answerAudio 재소모 없이 같은 payload 를 재전송한다")
@@ -175,6 +182,7 @@ struct InterviewSessionNetworkFailureTests {
         store.dependencies.speechClient.finishSessionAudioRecording = { nil }
         store.dependencies.recordingClient.suspendRecording = { _ in nil }
         store.dependencies.speechClient.stopCapture = {}
+        store.dependencies.ignoreHeldSessionSave()   // 영상 없는 세션도 진행 길이를 남긴다 — 이 테스트 관심 밖
         let stored = submission
 
         await store.send(.inner(.answerSubmissionFailed(.unexpected, stored))) {
@@ -313,14 +321,14 @@ struct InterviewSessionNetworkTransitionTests {
         state.elapsedSeconds = InterviewSessionFeature.exitUnlockSeconds - 1
         let store = TestStore(initialState: state) { InterviewSessionFeature() }
         store.dependencies.continuousClock = TestClock()
-        store.dependencies.recordingClient.startRecording = { _ in Double(InterviewSessionFeature.exitUnlockSeconds) + 0.4 }
+        store.dependencies.recordingClient.startRecording = { _, _ in Double(InterviewSessionFeature.exitUnlockSeconds) + 0.4 }
         store.dependencies.recordingClient.sessionAudioURL = { nil }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
         store.dependencies.speechClient.startSessionAudioRecording = { _ in }
         store.dependencies.interviewClient.questionAudioStream = { stubAudioStream($0, $1) }
         store.dependencies.speechClient.playStream = { _, _ in AsyncStream { _ in } }   // 재생은 이 테스트 관심 밖
         store.dependencies.speechClient.setSessionAudioMuted = { _ in }
-        store.dependencies.ignoreHeldSessionStamp()
+        store.dependencies.ignoreHeldSessionSave()
 
         await store.send(.failure(.presented(.delegate(.resumeRequested)))) {
             $0.failure = nil
@@ -423,7 +431,7 @@ struct InterviewSessionNetworkTransitionTests {
         let calls = LockIsolated<[String]>([])
         let store = TestStore(initialState: state) { InterviewSessionFeature() }
         store.dependencies.continuousClock = TestClock()
-        store.dependencies.recordingClient.startRecording = { _ in 10 }
+        store.dependencies.recordingClient.startRecording = { _, _ in 10 }
         store.dependencies.recordingClient.sessionAudioURL = { nil }
         store.dependencies.speechClient.startCapture = {
             calls.withValue { $0.append("startCapture") }
@@ -433,7 +441,7 @@ struct InterviewSessionNetworkTransitionTests {
         store.dependencies.speechClient.setSessionAudioMuted = { muted in calls.withValue { $0.append("mute(\(muted))") } }
         store.dependencies.interviewClient.questionAudioStream = { stubAudioStream($0, $1) }
         store.dependencies.speechClient.playStream = { _, _ in AsyncStream { _ in } }
-        store.dependencies.ignoreHeldSessionStamp()
+        store.dependencies.ignoreHeldSessionSave()
 
         await store.send(.failure(.presented(.delegate(.resumeRequested)))) { $0.failure = nil }
         await store.receive(\.inner.captureResumed) {

@@ -330,14 +330,14 @@ private extension HomeFeature {
     /// (2026-08-21 엔 «뒤로가기로 나간 시작 전 세션도 카드로 남겨 이용권을 되찾게» 했으나, 이용권은 세션 생성이
     /// 아니라 리포트 생성 시에만 차감돼 그 전제가 틀렸다.)
     ///
-    /// 필터는 `isResumable` 하나 — 클린업이 이 술어의 **정확한 부정**을 쓴다
-    /// ([[interview#Client 계약]]). 지금 빌드의 값은 앱이 죽은 뒤에도 참이고(원장이 디스크에 남는다 — HLT-78),
-    /// 거짓은 영구 보관 이전 빌드의 죽은 프로세스 값뿐이다 — 두 곳이 자동으로 맞물린다.
+    /// **보관값이 있으면 카드다 — 프로세스를 가리지 않는다.** 재개 가능 여부는 서버가 정한다: 실행·복귀 때의
+    /// `validateHeldSession` 과 카드 탭의 `checkResume` 이 ENDED 로 판정하면 보관값을 걷어 카드가 사라진다
+    /// ([[interview#Client 계약]]). 앱이 죽었다 살아나도 UserDefaults 의 `sessionId` 가 남아 카드가 이어진다.
     static func startVariant(
         heldSession: HeldSession?,
         remainingChances: Int?
     ) -> StartInterviewFeature.Variant {
-        if let heldSession, heldSession.isResumable {
+        if let heldSession {
             return .inProgress(
                 remainingQuestionCount: remainingQuestionCount(recordedSeconds: heldSession.recordedSeconds)
             )

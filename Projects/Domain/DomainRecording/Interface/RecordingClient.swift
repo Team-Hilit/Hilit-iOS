@@ -65,7 +65,12 @@ public struct RecordingClient: Sendable {
     /// 녹화 시작 — 새 «세그먼트» 를 연다(재개 경계마다 파일이 갈라진다 — 스펙 ①). 파일 기록이 실제로
     /// 구른 뒤(didStartRecordingTo) 반환하며, 반환값은 **이전까지 누적 녹화초**(첫 세그먼트 0) —
     /// 호출부가 세션 시계 시드로 삼는다.
-    public var startRecording: @Sendable (_ sessionId: Int) async throws -> Double
+    ///
+    /// `resumingAtSeconds` 는 **재개 지점** — 처음 시작이면 nil, 재개면 held 가 기억하는 진행 길이(초)다.
+    /// 원장이 그 지점을 이어받을 수 없으면(디스크 원장이 없거나 진행 길이와 누적초가 어긋난 경우 — 원장은 먼저 디스크에서 되살린다, HLT-78) 새 녹화를 열지 않고
+    /// `startFailed` 로 던진다 — 호출부는 영상 없이 진행한다(스펙 §⑥). 던지지 않고 열면 앞부분 없는 영상에
+    /// 시계만 0 으로 돌아가 서버 마킹과 어긋난다.
+    public var startRecording: @Sendable (_ sessionId: Int, _ resumingAtSeconds: Int?) async throws -> Double
     /// 진행 중 세그먼트의 세션 오디오 기록 경로(보관 폴더) — 녹화 시작 직후 세션 화면이 받아
     /// `SpeechClient.startSessionAudioRecording` 에 넘긴다. 원장이 이 이름을 시작 때부터 알아 앱이 마감 없이 죽어도
     /// 다음 실행이 오디오 짝을 찾는다(HLT-78). 진행 중 녹화가 없으면 nil.
@@ -79,7 +84,7 @@ public struct RecordingClient: Sendable {
     /// 녹화 폐기 — 진행 중이면 정지 후 그 세션 세그먼트 전부 삭제(멱등·비던짐). 이탈·실패 공통 정리.
     public var discardRecording: @Sendable () async -> Void
     /// 그 세션의 보관 파일(세그먼트·오디오·합성본·원장) 제거 — 이 프로세스 원장이 모르는(앞 프로세스가 남긴)
-    /// 세션을 끝낼 때. 현재 원장의 세션이면 무시(`discardRecording` 몫) — 전체 삭제로 하면 정리와 새 세션의
+    /// 세션을 끝낼 때·이어받지 못할 재개 지점(`startRecording` 가드)에서. 현재 원장의 세션이면 무시(`discardRecording` 몫) — 전체 삭제로 하면 정리와 새 세션의
     /// 세그먼트 0 이 레이스로 함께 지워질 수 있다. 끝낸 세션 정리는 «discard → purge» 를 짝으로 부른다.
     public var purgeRecordings: @Sendable (_ sessionId: Int) async -> Void
     /// 실행 시점 잔존 정리 — `keeping`(장부의 세션)·현재 원장 세션이 아닌 보관 파일 전부 제거(HLT-78).
@@ -89,7 +94,7 @@ public struct RecordingClient: Sendable {
     public init(
         startPreview: @escaping @Sendable () async -> CameraPreviewHandle?,
         stopPreview: @escaping @Sendable () async -> Void,
-        startRecording: @escaping @Sendable (_ sessionId: Int) async throws -> Double,
+        startRecording: @escaping @Sendable (_ sessionId: Int, _ resumingAtSeconds: Int?) async throws -> Double,
         sessionAudioURL: @escaping @Sendable () async -> URL?,
         suspendRecording: @escaping @Sendable (_ audio: RecordingAudioSegment?) async -> Double?,
         stopRecording: @escaping @Sendable (_ finalAudio: RecordingAudioSegment?) async throws -> RecordingRef,
@@ -130,7 +135,7 @@ extension RecordingClient: TestDependencyKey {
         RecordingClient(
             startPreview: { nil },
             stopPreview: {},
-            startRecording: { _ in 0 },
+            startRecording: { _, _ in 0 },
             sessionAudioURL: { nil },
             suspendRecording: { _ in nil },
             stopRecording: { _ in

@@ -38,6 +38,7 @@ extension InterviewSessionFeature {
         state.isCapturePaused = true
         let sessionId = state.sessionId
         let hasRecording = state.hasRecording
+        let elapsedSeconds = state.elapsedSeconds
         return .merge(
             cancels,
             // 마이크 effect 는 취소하지 않는다 — 취소가 `stopCapture` 로 이어져 진행 중 세션 오디오를 폐기한다.
@@ -48,13 +49,11 @@ extension InterviewSessionFeature {
                     audio.map { RecordingAudioSegment(fileURL: $0.fileURL, startedAtHostSeconds: $0.startedAtHostSeconds) }
                 )
                 await speechClient.stopCapture()
-                // 오버레이 위에서 앱이 죽거나 백그라운드로 나가도 홈 [이어서 진행] 이 이 누적초에서 잇는다.
-                if hasRecording, let cumulative {
-                    heldSessionStore.save(HeldSession(
-                        sessionId: sessionId,
-                        recordedSeconds: Int(cumulative.rounded()),
-                        processToken: HeldSession.currentProcessToken
-                    ))
+                // 오버레이 위에서 앱이 죽거나 백그라운드로 나가도 홈 [이어서 진행] 이 이 진행 길이에서 잇는다 — 동결과 같은
+                // 규칙(`freezeAndLeave`): 녹화가 있으면 세그먼트 누적초(원장 `canContinue` 와 맞물린다), 없으면 시계 raw 축.
+                let recordedSeconds = hasRecording ? cumulative.map { Int($0.rounded()) } : elapsedSeconds
+                if let recordedSeconds {
+                    heldSessionStore.save(HeldSession(sessionId: sessionId, recordedSeconds: recordedSeconds))
                 }
                 await send(.inner(.capturePaused))
             }
@@ -88,12 +87,8 @@ extension InterviewSessionFeature {
         }
         if let cumulativeSeconds {
             state.elapsedSeconds = Int(cumulativeSeconds.rounded())   // 에셋 실측 누적초 = 새 세그먼트의 시작점
-            heldSessionStore.save(HeldSession(
-                sessionId: state.sessionId,
-                recordedSeconds: Int(cumulativeSeconds.rounded()),
-                processToken: HeldSession.currentProcessToken
-            ))
         }
+        saveProgress(state)
         // 재시드가 해금 경계를 건너뛰면 등호 tick 이 다시 오지 않는다 — 토스트 없이 켠다(재개 진입과 같은 규칙).
         if state.elapsedSeconds >= Self.exitUnlockSeconds {
             state.isExitAvailable = true
@@ -141,7 +136,8 @@ extension InterviewSessionFeature {
                 var cumulative: Double?
                 if hasRecording {
                     do {
-                        cumulative = try await recordingClient.startRecording(sessionId)
+                        // 재개 지점은 싣지 않는다(nil) — 이 프로세스 원장이 방금 마감한 세그먼트를 그대로 들고 있다.
+                        cumulative = try await recordingClient.startRecording(sessionId, nil)
                     } catch {
                         Self.recordingLogger.error("네트워크 재개 녹화 시작 실패: \(String(describing: error))")
                     }

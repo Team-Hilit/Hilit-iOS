@@ -351,10 +351,7 @@ extension AppFeature {
                 sessionId: sessionId,
                 recordedSeconds: 0,
                 // 아직 [시작하기] 전 — [이어서 진행] 을 준비 화면으로 되돌릴지 가르는 재료다.
-                hasStarted: false,
-                // 표식은 찍지 않는다 — 표식의 뜻은 «이 프로세스에서 면접이 시작됐다» 이고 아직 시작 전이다.
-                // 지금 빌드의 값(`persistsSegments` 기본 true)은 표식과 무관하게 킬 클린업 대상이 아니다(HLT-78).
-                processToken: nil
+                hasStarted: false
             ))
             return .none
 

@@ -260,4 +260,35 @@ struct SegmentLedgerTests {
         #expect(SegmentLedger.sessionId(ofFileName: "journal.json") == nil)
         #expect(SegmentLedger.sessionId(ofFileName: "interview-video-x.mp4") == nil)
     }
+
+    // 재개 가드(스펙 ⑤) — 디스크 원장이 없으면(영구 보관 이전 빌드·첫 세그먼트도 못 읽음) 원장이 비어, 모른 채
+    // begin 하면 시계가 0 으로 돌아간다. 서버가 RESUMABLE 이어도 영상은 이어받을 수 없다.
+    @Test("canContinue — 빈 원장(되살릴 매니페스트가 없던 상태)은 진행분이 있는 재개를 이어받지 못한다")
+    func emptyLedgerCannotContinueProgress() {
+        let ledger = SegmentLedger()
+        #expect(!ledger.canContinue(sessionId: 7, fromSeconds: 130))
+        // 진행분이 0초로 남은 재개도 마찬가지다 — 0초는 «진행 없음» 이 아니라 «녹화 중 죽어 기록이 없음» 일 수 있다.
+        #expect(!ledger.canContinue(sessionId: 7, fromSeconds: 0))
+    }
+
+    @Test("canContinue — 그 세션을 들고 누적초가 재개 지점에 닿을 때만 이어받는다(held 는 반올림 정수초)")
+    func continuesOnlyMatchingSessionAndSeconds() {
+        var ledger = SegmentLedger()
+        _ = ledger.begin(sessionId: 7)
+        ledger.append(segment(duration: 130.4))
+        #expect(ledger.canContinue(sessionId: 7, fromSeconds: 130))
+        #expect(!ledger.canContinue(sessionId: 8, fromSeconds: 130))   // 다른 세션의 원장
+        #expect(!ledger.canContinue(sessionId: 7, fromSeconds: 200))   // 원장이 모자란다 — 이으면 마킹이 겹친다
+    }
+
+    // HLT-78 — 포그라운드에서 죽으면 진행 길이는 마지막 턴 경계 값인데, 원장은 마지막 조각까지 되살려 더 길다.
+    // 이 차이는 끝나지 않은 답변 구간이라 서버 마킹(≤ 진행 길이)과 겹치지 않는다 — 원장 누적초에서 이어 녹화한다.
+    @Test("canContinue — 원장이 재개 지점보다 길면(턴 중간에 죽은 세션) 이어받는다")
+    func continuesWhenLedgerRunsAhead() {
+        var ledger = SegmentLedger()
+        _ = ledger.begin(sessionId: 7)
+        ledger.append(segment(duration: 130.4))
+        #expect(ledger.canContinue(sessionId: 7, fromSeconds: 60))
+        #expect(ledger.canContinue(sessionId: 7, fromSeconds: 0))
+    }
 }

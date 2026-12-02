@@ -19,7 +19,7 @@ extension RecordingClient: @retroactive DependencyKey {
         return RecordingClient(
             startPreview: { await manager.startPreview() },
             stopPreview: { await manager.stopPreview() },
-            startRecording: { try await manager.startRecording(sessionId: $0) },
+            startRecording: { try await manager.startRecording(sessionId: $0, resumingAtSeconds: $1) },
             sessionAudioURL: { await manager.sessionAudioURL() },
             suspendRecording: { await manager.suspendRecording(audio: $0) },
             stopRecording: { try await manager.stopRecording(finalAudio: $0) },
@@ -93,7 +93,7 @@ actor CameraSessionManager {
 
     /// A안-2(스펙 §①) — 프리뷰 세션에 **비디오 전용** 무비 출력을 더해 «세그먼트» 를 기록한다(마이크는 엔진 소유 — 넣지 않는다).
     /// didStartRecordingTo 후 반환 — 반환값은 이전까지 누적 녹화초로, 호출부가 세션 시계 시드로 삼는다(타임라인 정렬).
-    func startRecording(sessionId: Int) async throws -> Double {
+    func startRecording(sessionId: Int, resumingAtSeconds: Int?) async throws -> Double {
         // 멱등 — `recording` 세팅은 아래 await 뒤라, 플래그로 시작 «구간» 까지 가드를 넓힌다.
         // (넓히지 않으면 동시 호출이 둘 다 통과해 무비 출력 두 개가 같은 파일에 기록된다.)
         // 마감 «구간»(isSuspending)도 막는다 — 그때 시작하면 아직 원장에 오르지 않은 세그먼트와 같은 인덱스
@@ -104,6 +104,23 @@ actor CameraSessionManager {
             isStarting = false
             startingFileURL = nil
         }
+        // 이 프로세스가 처음 보는 세션이면 앞 프로세스가 남긴 원장부터 되살린다 — 앱이 죽은 뒤 재개(HLT-78).
+        // 매니페스트가 없으면(새 세션) no-op 이고, 아래 begin 이 세션 전환으로 보고 원장을 새로 연다.
+        // 재개 가드보다 **먼저**다 — 되살린 원장이 재개 지점과 맞으면 영상까지 잇는다.
+        let ownedBeforeRestore = ledger.sessionId == sessionId
+        await restoreLedgerIfNeeded(sessionId: sessionId)
+        // 재개 지점을 원장이 이어받지 못하면 새 녹화를 열지 않는다 — 디스크 원장이 없거나(영구 보관 이전 빌드·기록 중
+        // 죽어 첫 세그먼트도 못 읽음), 되살린 누적초가 진행 길이에 못 미치는 경우(앞 세그먼트 파일 유실 등)다. 열면
+        // 시계가 원장 누적초로 뒤로 돌아가 이미 제출된 서버 마킹과 겹친다(원장이 앞서는 건 허용 — `canContinue`). 서버가 RESUMABLE 이라 면접은 잇되
+        // (스펙 ④) 영상은 포기하고, 이어받지 못할 잔존 세그먼트는 이 자리에서 걷는다 — 방금 되살린 원장이면 먼저 비워야
+        // `purgeRecordings` 가 «현재 원장 세션» 으로 무시하지 않는다. 이 프로세스가 원래 들고 있던 원장이면(누적초만
+        // 모자란 경우 — 마감 실패 등) 지금 파일을 건드리지 않는다.
+        if let seconds = resumingAtSeconds, !ledger.canContinue(sessionId: sessionId, fromSeconds: seconds) {
+            Self.logger.notice("재개 지점을 이어받을 원장 없음 — 영상 없이 진행: session \(sessionId), \(seconds)s")
+            if !ownedBeforeRestore, ledger.sessionId == sessionId { resetLedger() }
+            purgeRecordings(sessionId: sessionId)
+            throw RecordingError.startFailed("재개 지점을 이어받을 원장 없음")
+        }
         guard let session = handle?.session else {
             throw RecordingError.startFailed("프리뷰 세션 없음")
         }
@@ -111,9 +128,6 @@ actor CameraSessionManager {
         if !session.isRunning { session.startRunning() }
         let output = try attachMovieOutput(to: session)
 
-        // 이 프로세스가 처음 보는 세션이면 앞 프로세스가 남긴 원장부터 되살린다 — 앱이 죽은 뒤 재개(HLT-78).
-        // 매니페스트가 없으면(새 세션) no-op 이고, 아래 begin 이 세션 전환으로 보고 원장을 새로 연다.
-        await restoreLedgerIfNeeded(sessionId: sessionId)
         ensureStorageDirectory()
         // 앞 프로세스가 기록 중에 죽었으면 이 인덱스에 마감 안 된(moov 없는) 파일이 남아 있다 — 아래에서 지우고 덮는다.
         let videoURL = ledger.begin(sessionId: sessionId)   // 세션이 바뀌면 원장 리셋 + 인덱스 경로

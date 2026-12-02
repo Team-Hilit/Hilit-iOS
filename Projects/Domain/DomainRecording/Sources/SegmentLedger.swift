@@ -92,6 +92,18 @@ struct SegmentLedger: Equatable {
         openSegment = nil
     }
 
+    /// 재개 지점(`seconds` — held 가 기억하는 진행 길이)을 이 원장이 이어받을 수 있는가 — 그 세션을 들고 있고
+    /// 누적초가 그 지점에 **닿을** 때만이다(원장은 앱이 죽어도 디스크 매니페스트로 먼저 되살린다 — HLT-78).
+    /// 원장이 모자라면(매니페스트가 없거나 앞 세그먼트를 못 읽음) 이으면 시계가 진행 길이보다 뒤로 돌아가 이미 제출된
+    /// 서버 마킹과 겹친다(스펙 ⑤). 원장이 더 긴 건 괜찮다 — 진행 길이는 턴 경계에만 갱신돼, 포그라운드에서 죽은 세션은
+    /// 끝나지 않은 답변 구간만큼 원장이 앞선다. 그 구간엔 서버 마킹이 없고 시계는 원장 누적초(`startRecording` 반환)로 잇는다.
+    /// held 는 반올림 정수초, 원장은 에셋 실측이라 반올림 오차(0.5)보다 넉넉한 허용치를 둔다.
+    func canContinue(sessionId: Int, fromSeconds seconds: Int) -> Bool {
+        self.sessionId == sessionId && cumulativeSeconds >= Double(seconds) - Self.resumeTolerance
+    }
+
+    static let resumeTolerance = 1.5
+
     mutating func reset() {
         sessionId = nil
         segments = []
