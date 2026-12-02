@@ -16,7 +16,7 @@ OnboardingFeature 가 위저드 루트. STEP 1(JD 업로드)을 NavigationStack 
 
 STEP 1 (선택 — 스킵 가능, 위저드 루트). 탭 «링크 붙여넣기 / 직접 입력하기»는 화면 전환이 아니라 State 의 InputMode. 링크 검증은 **«계속하기»(또는 키보드 리턴) 탭 → 클라이언트 형식 검사 → 통과분만 서버(JDClient.validate)** 2단 — 입력 중 자동 호출은 없다. 성공이면 바로 다음 스텝, 실패면 에러를 띄우고 머문다. 결과는 delegate(.continueRequested(JDSubmission?)) — .link/.text/nil(스킵).
 
-형식 검사는 http/https 스킴+호스트(`isValidLinkFormat`) — 불일치는 서버 왕복 없이 즉시 에러 문구. 에러/성공은 LinkValidation 하위 상태를 필드 변형(`HilitTextField.Status`)으로 그린다. 키패드 밖 터치 시 내림(`dismissesKeyboardOnTap` — SharedDS 공통).
+형식 검사는 **https** 스킴+호스트(`isValidLinkFormat` — 기획 `https://…`, http 는 2026-11-12 HLT-60 으로 막았다. 그 전에 저장된 http draft 는 성공이 아니라 형식 에러로 복원한다) — 불일치는 서버 왕복 없이 즉시 에러 문구. 에러/성공은 LinkValidation 하위 상태를 필드 변형(`HilitTextField.Status`)으로 그린다. 키패드 밖 터치 시 내림(`dismissesKeyboardOnTap` — SharedDS 공통).
 
 **`.loading` 은 화면에 안 그린다** — 전역 LoadingModal 이 `JDClient.validate` 를 덮으므로 인라인 스피너를 두면 이중 로딩이다([[auth]] 가입 플로우와 같은 방침). 상태 자체는 남아 계속하기 중복 탭 게이트로 쓰인다. 필드 잠금(`.loading` 변형의 `disabled`)도 함께 사라졌는데 안전하다 — 검증 중 타이핑은 `.idle` 로 되돌리며 in-flight 를 취소한다. 100ms 켜기 지연 안에 끝난 검증은 모달조차 안 뜬다(의도 — 그 구간은 «즉시»로 읽힌다. 터치는 그 사이에도 막힌다).
 
@@ -24,7 +24,8 @@ STEP 1 (선택 — 스킵 가능, 위저드 루트). 탭 «링크 붙여넣기 /
 - 링크 탭 계속하기는 **빈 입력(스킵) 또는 형식 통과 링크**면 활성, 분석 중엔 비활성(중복 호출 방지). 실패 후 재탭이 곧 재시도다. 에러는 링크가 **실제로 바뀔 때만** 지운다(`onChange(of: \.linkText)`) — TextField 가 포커스 해제 때 같은 값으로 바인딩을 다시 써서, 바인딩 액션 기준이면 포커스만 풀어도 에러가 사라졌다. 이미 성공한 링크(뒤로가기 재진입·draft 복원)는 다시 부르지 않고 넘긴다.
 - **검증 시점 = 계속하기 탭** (2026-09-30) — 이전엔 입력이 1초 멈추면 자동 검증하고, 성공 뒤 «계속하기» 를 한 번 더 눌러야 했다. 대기는 어차피 전역 로딩이 덮어 미리 부르는 이득이 없었고, 타이핑 중 반쪽 URL 호출·두 번 멈춤만 남아 버튼 한 번으로 모았다. 스텝 전환 트리거는 여전히 사용자 탭 하나다.
 - 직접입력 **200~3,000자** 검증 ✅ — 유효 길이만 계속하기 활성(무효 시 카운터·에러 표시, 초과는 클램프 안 함). 빈 입력은 스킵.
-- PRD 잔여(TODO): 카피 3곳(헬퍼·에러 fallback) · 링크 본문 <200자 = `CONTENT_TOO_SHORT` 문구 · **링크 검증 1일 5회 제한** 초과 에러. S1 은 캐싱만 — 분석은 세션 생성 시.
+- **링크 검증 1일 5회 제한**(429 `dailyLimitExceeded`)은 전용 문구 `dailyLimitMessage`(서버 확정 문구와 같다)로 필드 에러를 띄운다 ✅(HLT-58) — «직접 입력하기» 탭은 그대로 열려 있다.
+- PRD 잔여(TODO): 카피 3곳(헬퍼·에러 fallback) · 링크 본문 <200자 = `CONTENT_TOO_SHORT` 문구. S1 은 캐싱만 — 분석은 세션 생성 시.
 
 ## 스텝 공통 골격
 
@@ -64,7 +65,7 @@ STEP 3 (선택 — 마지막 수집 스텝, 프로그레스 3/3). 300자 자유 
 
 종결 화면 (프로그레스·뒤로가기 없음, 다크 풀스크린). 코디네이터가 누적 OnboardingData 를 init 으로 주입 — 서버 제출 지점(세션 생성+폴링). 체크리스트 3행은 순차 진행 — 1·2행은 가짜 타이머(1.2s), 3행만 가짜 완료 AND 세션 READY 로 체크. 잠깐 노출 후 채우기 전환 → 완료 화면 → delegate(.completed).
 
-**네비바는 준비 구간 내내 감춘다**(사용자 결정 2026-08-04 — 기다리는 것 말곤 할 게 없는 화면): `leading: .hidden` 만으로는 iOS 26 이 빈 슬롯에 글래스 캡슐을 그려 좌상단에 흐린 원이 남아, `.toolbar(.hidden, for: .navigationBar)` 로 바를 끈다(모디파이어 교체가 아니라 값만 바꿔 애니메이션 유지). X 는 실패 판에서만 살아나고(재시도 없음 → 이탈이 유일한 출구) 그 pop 이 effect 를 자동 취소한다 — 스와이프백도 막혀 있어 **준비 중 이탈 경로는 없다**.
+**네비바는 준비 구간 내내 감춘다**(사용자 결정 2026-08-04 — 기다리는 것 말곤 할 게 없는 화면): `leading: .hidden` 만으로는 iOS 26 이 빈 슬롯에 글래스 캡슐을 그려 좌상단에 흐린 원이 남아, `.toolbar(.hidden, for: .navigationBar)` 로 바를 끈다(모디파이어 교체가 아니라 값만 바꿔 애니메이션 유지). X 는 없다 — 실패도 판 위 **모달**(`.hilitModal(item:)` + `Modal`, 시안 미출)로 알리고 [확인] 이 유일한 출구다(HLT-36). 스와이프백도 막혀 있어 **준비 중 이탈 경로는 없다**.
 
 READY 를 받아도 곧장 넘기지 않는다 — `phase` 에 `filling` 을 두어 **그린 사면이 위로 올라와 화면을 덮는 0.9초**(`fillSeconds`)를 끼운다(시안 443:9881 전면 그린). 판을 갈아끼우지 않고 같은 사면의 높이만 키우는 이유는 두 시안이 같은 두 색 그라데이션이어서 — 그라데이션이 판과 함께 늘어나면 색이 튀는 지점이 없다. 글자는 0.3초로 먼저 지고, 완료 문구는 리듀서가 같은 값을 센 뒤(`fillFinished`) 올라온다.
 
@@ -73,9 +74,10 @@ READY 를 받아도 곧장 넘기지 않는다 — `phase` 에 `filling` 을 두
 이 화면이 곧 대기 표시라 **전역 로딩을 얹지 않는다** — `InterviewClient.createSession`·`.sessionStatus` liveValue 에 `GlobalLoadingSuppression.run` 을 건다. AppView 가 Splash 계열 루트를 제외하는 것과 같은 이유(브랜드 대기 화면을 로딩 판이 가린다) → [[domain.map#네트워킹 인프라]] · [[app#Splash 세션 복구]]
 
 세션 생성 연결 = PRD S3.5+S4. → [[interview#Client 계약]]
-- ① OnboardingData.interviewConfig() → InterviewClient.createSession + sessionStatus 폴링(3초) ✅. `.domain(interface: .interview)` 의존. PROCESSING→폴링, READY→completed(sessionId), 실패→failed 화면(재시도 없음), config 불완전→failed. onAppear 가드로 중복 시작 방지. CancelID.session 으로 pop 시 취소. createSession effect 는 `startSession(config:)` 로 추출해 최초 시도와 JD 재검증 후 재시도가 공유. **config 불완전 = portfolioId 부재뿐**(2026-08-04) — 위저드 순서상 프리로드 진입이면 항상 채워져 있어 사실상 안 타는 방어선이다. 직군·연차 nil 검사는 제거했다(서버 프로필 스냅샷 — 위 서문).
-- ①-JD 검증 만료 자동 복구 ✅ — 서버 JD 검증 캐시는 단명이라 오래된 draft 로 재개하면 createSession 이 `JD_NOT_VALIDATED` 로 거부된다(draft 는 jd 를 영구 유효로 착각). 이때 죽지 않고 저장된 `.link` 를 `JDClient.validate` 로 **1회**(`didRetryJDValidation` 가드) 재검증→valid 면 세션 생성 재시도, invalid/링크 아님이면 failed. 원칙: draft=재개 힌트·서버=진실, 서버 부작용 값은 직전에 서버와 화해. `.domain(interface: .jd)` 의존. → [[api#Interview]]
+- ① OnboardingData.interviewConfig() → InterviewClient.createSession + sessionStatus 폴링(3초) ✅. `.domain(interface: .interview)` 의존. PROCESSING→폴링, READY→completed(sessionId), 실패→failed 모달(재시도 없음), config 불완전→failed. onAppear 가드로 중복 시작 방지. CancelID.session 으로 pop 시 취소. createSession effect 는 `startSession(config:)` 로 추출해 최초 시도와 JD 재검증 후 재시도가 공유. **config 불완전 = portfolioId 부재뿐**(2026-08-04) — 위저드 순서상 프리로드 진입이면 항상 채워져 있어 사실상 안 타는 방어선이다. 직군·연차 nil 검사는 제거했다(서버 프로필 스냅샷 — 위 서문).
+- ①-JD 검증 만료 자동 복구 ✅ — 서버 JD 검증 캐시는 단명이라 오래된 draft 로 재개하면 createSession 이 `JD_CONTENT_NOT_FOUND`(캐시 6시간 만료)·`JD_NOT_VALIDATED` 로 거부된다 — 둘 다 `jdNotValidated` 로 매핑(draft 는 jd 를 영구 유효로 착각). 이때 죽지 않고 저장된 `.link` 를 `JDClient.validate` 로 **1회**(`didRetryJDValidation` 가드) 재검증→valid 면 세션 생성 재시도, invalid/링크 아님이면 failed. 원칙: draft=재개 힌트·서버=진실, 서버 부작용 값은 직전에 서버와 화해. `.domain(interface: .jd)` 의존. → [[api#Interview]]
 - ④ READY → delegate(.completed(sessionId)) → 코디네이터 delegate(.finished(sessionId:)) ✅. AppFeature 미배선이라 요약 질문 등 payload 확장은 배선 시.
+- ①-실패 모달 ✅(2026-11-12, HLT-36) — `Phase.failed(Failure)`: 일반 실패(`.retry`)의 [확인] 은 `delegate(.retryRequested)` → 코디네이터가 프리로드를 pop 해 **대표 프로젝트로 복귀**(Android 와 동일, 연관성 카운트 불변) — 거기서 «계속하기» 가 새 세션을 만든다. 이용권 소진(403 `noRemainingTicket`)은 위저드로 풀 수 없어 [확인] 이 `closeRequested` → 이탈. 계정 정지(403 `accountSuspended`)는 화면 상태 없이 `delegate(.accountSuspended)` → 코디네이터가 그대로 위로 올린다(정지 안내는 [[app#Cross-feature Routing]]). 폴링 도중 실패로 버려진 세션은 지우지 않는다 — 시작 전 세션에 abandon(USER_EXIT)을 쏘면 리포트 생성을 트리거한다([[app#Cross-feature Routing]] 3번).
 - ② 연관성 실패 처리 ✅ — `FREETEXT_NOT_RELEVANT` 를 DomainInterview 가 `InterviewError.freeTextNotRelevant` 로 매핑, 프리로드가 delegate(.relevanceCheckFailed) → 코디네이터가 프리로드 popLast + relevanceFailureCount++.
 - ③ 재입력 유도 ✅ — 4회 미만은 대표 프로젝트에 경고 문구 주입(편집 시 해제), **4회째**는 코디네이터의 `ConfirmationDialogState` 2선택지([포폴 다시 올리기→STEP2 pop] / [대표 프로젝트 없이 진행→freeText=nil 재분석]).
 

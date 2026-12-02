@@ -12,6 +12,9 @@ import DomainCommonInterface
 /// Feature 는 Core 를 모르므로(레이어 규칙) 이 타입만 잡는다. (→ ai-interview.md §5 STEP6 Phase B)
 /// 서버 코드 ↔ 케이스 매핑 표는 [[api#Interview]].
 public enum InterviewError: Error, Equatable, Sendable {
+    /// ACCOUNT_SUSPENDED (403) — 계정 정지. 면접 시작만 막힌다 — 정지 안내(A4) 화면으로 보낸다.
+    /// 세션 생성 게이트 1순위라 이용권·재동의보다 먼저 온다.
+    case accountSuspended
     /// NO_REMAINING_TICKET (403) — 이용권 소진. 결제/안내 분기.
     case noRemainingTicket
     /// PORTFOLIO_NOT_FOUND (404) — 세션 생성 입력의 포트폴리오가 없거나 본인 소유가 아님.
@@ -21,6 +24,7 @@ public enum InterviewError: Error, Equatable, Sendable {
     /// PORTFOLIO_UPLOAD_FAILED (400) — 포트폴리오 처리 실패. 재업로드 유도.
     case portfolioUploadFailed
     /// JD_NOT_VALIDATED (400) — jdUrl 이 사전 검증(JDClient.validate)을 통과하지 않음.
+    /// JD_CONTENT_NOT_FOUND (400 — 검증 캐시 6시간 만료)도 여기로 모은다 — 둘 다 «재검증 후 재시도» 로 풀린다.
     case jdNotValidated
     /// FREETEXT_NOT_RELEVANT (400) — 집중 프로젝트가 포트폴리오와 연관성 부족(코사인 < 0.6). 재작성 유도.
     case freeTextNotRelevant
@@ -61,11 +65,12 @@ public enum InterviewError: Error, Equatable, Sendable {
 extension InterviewError: DomainAPIError {
     public init?(serverCode code: String, message: String) {
         switch code {
+        case "ACCOUNT_SUSPENDED": self = .accountSuspended
         case "NO_REMAINING_TICKET": self = .noRemainingTicket
         case "PORTFOLIO_NOT_FOUND": self = .portfolioNotFound
         case "PORTFOLIO_PROCESSING": self = .portfolioProcessing
         case "PORTFOLIO_UPLOAD_FAILED": self = .portfolioUploadFailed
-        case "JD_NOT_VALIDATED": self = .jdNotValidated
+        case "JD_NOT_VALIDATED", "JD_CONTENT_NOT_FOUND": self = .jdNotValidated
         case "FREETEXT_NOT_RELEVANT": self = .freeTextNotRelevant
         case "USER_PROFILE_NOT_REGISTERED": self = .userProfileNotRegistered
         case "INTERVIEW_SESSION_NOT_FOUND": self = .sessionNotFound
