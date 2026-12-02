@@ -48,7 +48,8 @@ struct InterviewSessionResumeRecordingTests {
             store.dependencies.speechClient.setSessionAudioMuted = { _ in }
             store.dependencies.speechClient.playStream = { _, _ in AsyncStream { $0.finish() } }
             store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
-            store.dependencies.speechClient.startSessionAudioRecording = {}
+            store.dependencies.recordingClient.sessionAudioURL = { nil }
+            store.dependencies.speechClient.startSessionAudioRecording = { _ in }
             store.dependencies.speechClient.startAnswerRecording = {}
 
             await store.send(.view(.onAppear))

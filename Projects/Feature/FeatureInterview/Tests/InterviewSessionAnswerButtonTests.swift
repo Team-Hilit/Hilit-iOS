@@ -106,7 +106,8 @@ struct InterviewSessionAnswerButtonTests {
                     $0.finish()
                 }
             }
-            $0.speechClient.startSessionAudioRecording = {}
+            $0.recordingClient.sessionAudioURL = { nil }
+            $0.speechClient.startSessionAudioRecording = { _ in }
             $0.speechClient.setSessionAudioMuted = { _ in }
             $0.speechClient.playStream = { _, _ in finishedPlayback() }
             $0.interviewClient.questionAudioStream = stubAudioStream
@@ -134,7 +135,8 @@ struct InterviewSessionAnswerButtonTests {
                     $0.finish()
                 }
             }
-            $0.speechClient.startSessionAudioRecording = {}
+            $0.recordingClient.sessionAudioURL = { nil }
+            $0.speechClient.startSessionAudioRecording = { _ in }
             $0.speechClient.setSessionAudioMuted = { _ in }
             $0.speechClient.playStream = { _, _ in finishedPlayback() }
             $0.speechClient.startAnswerRecording = {}

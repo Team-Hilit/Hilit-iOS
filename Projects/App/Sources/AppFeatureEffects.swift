@@ -20,7 +20,7 @@ import Foundation
 extension AppFeature {
     // MARK: - 실행 시점 훅
 
-    /// 실행 직후 한꺼번에 거는 네 갈래.
+    /// 실행 직후 한꺼번에 거는 다섯 갈래.
     ///
     /// 잔존 정리를 **판정보다 먼저** 끝낸다 — 순서를 지키려 판정을 effect 안에서 잇지 않고
     /// 별도 액션(`firstLaunchResolved`)으로 갈라 놓는다. 미완 영상 업로드 재개(저널)는 그 순서에
@@ -34,6 +34,11 @@ extension AppFeature {
                 await send(.firstLaunchResolved)
             },
             .run { [uploadQueue] _ in await uploadQueue.resumePending() },
+            // 장부 세션이 아닌 녹화 보관 파일을 전부 회수한다 — 세그먼트가 영구 보관(HLT-78)이라 정리 경로가 하나라도
+            // 빠지면(정리 도중 앱이 죽는 등) 쌓이기만 한다. 장부 세션 것은 남긴다: 재개 재료이거나, 검증이 걷는다.
+            .run { [heldSessionStore, recordingClient] _ in
+                await recordingClient.purgeStaleRecordings(heldSessionStore.load()?.sessionId)
+            },
             validateHeldSession(),
             observeResolvedDeeplinks()
         )

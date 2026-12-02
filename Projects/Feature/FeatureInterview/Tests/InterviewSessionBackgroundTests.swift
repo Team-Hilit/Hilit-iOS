@@ -136,7 +136,8 @@ struct InterviewSessionBackgroundTests {
                     continuation.onTermination = { _ in calls.continuation.yield("micCaptureCancelled") }
                 }
             }
-            $0.speechClient.startSessionAudioRecording = {}
+            $0.recordingClient.sessionAudioURL = { nil }
+            $0.speechClient.startSessionAudioRecording = { _ in }
             $0.speechClient.finishSessionAudioRecording = {
                 calls.continuation.yield("sessionAudioFinished")
                 return .stub
@@ -229,7 +230,8 @@ struct InterviewSessionBackgroundTests {
         store.dependencies.recordingClient.startRecording = { _, _ in 0 }
         store.dependencies.heldSessionStore.save = { saved.setValue($0) }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
-        store.dependencies.speechClient.startSessionAudioRecording = {}
+        store.dependencies.recordingClient.sessionAudioURL = { nil }
+        store.dependencies.speechClient.startSessionAudioRecording = { _ in }
         store.dependencies.speechClient.setSessionAudioMuted = { _ in }
         store.dependencies.speechClient.playStream = { _, _ in finishedPlayback() }
         store.dependencies.speechClient.startAnswerRecording = {}
@@ -285,7 +287,8 @@ struct InterviewSessionResumeSeedTests {
         store.dependencies.speechClient.setSessionAudioMuted = { _ in }
         store.dependencies.speechClient.playStream = { _, _ in AsyncStream { $0.finish() } }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
-        store.dependencies.speechClient.startSessionAudioRecording = {}
+        store.dependencies.recordingClient.sessionAudioURL = { nil }
+        store.dependencies.speechClient.startSessionAudioRecording = { _ in }
         // speechClient.play 는 스텁하지 않는다 — 요약 mp3 경로로 새면 unimplemented 가 잡는다.
 
         await store.send(.view(.onAppear))
@@ -295,7 +298,7 @@ struct InterviewSessionResumeSeedTests {
 
         await clock.advance(by: .seconds(1))
         await store.receive(\.inner.clockTicked)
-        #expect(store.state.effectiveElapsedSeconds == 61)   // 1:01
+        #expect(store.state.elapsedSeconds == 61)   // 1:01
     }
 
     // 근사 시드(30) ≠ 실측(63.6→64) 으로 값을 벌려 둔다 — 같은 수로 두면 «반환값을 버리는» 구현도
@@ -314,7 +317,8 @@ struct InterviewSessionResumeSeedTests {
         store.dependencies.speechClient.setSessionAudioMuted = { _ in }
         store.dependencies.speechClient.playStream = { _, _ in AsyncStream { $0.finish() } }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
-        store.dependencies.speechClient.startSessionAudioRecording = {}
+        store.dependencies.recordingClient.sessionAudioURL = { nil }
+        store.dependencies.speechClient.startSessionAudioRecording = { _ in }
 
         await store.send(.view(.onAppear))
         await store.receive(\.inner.recordingStarted)
@@ -347,7 +351,8 @@ struct InterviewSessionResumeSeedTests {
         store.dependencies.speechClient.setSessionAudioMuted = { _ in }
         store.dependencies.speechClient.playStream = { _, _ in AsyncStream { $0.finish() } }
         store.dependencies.speechClient.startCapture = { AsyncStream { $0.finish() } }
-        store.dependencies.speechClient.startSessionAudioRecording = {}
+        store.dependencies.recordingClient.sessionAudioURL = { nil }
+        store.dependencies.speechClient.startSessionAudioRecording = { _ in }
 
         #expect(!store.state.isExitAvailable)   // init 판정으로는 아직 잠겨 있다
         await store.send(.view(.onAppear))
