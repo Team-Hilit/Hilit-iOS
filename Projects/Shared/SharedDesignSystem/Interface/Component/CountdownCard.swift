@@ -27,15 +27,16 @@ public struct CountdownCard: View {
 
     private let title: String
     private let subtitle: String
-    private let time: String
+    private let time: String?
     private let status: Status
 
     /// - Parameters:
     ///   - title: 첫 줄 제목. 폭이 모자라면 여러 줄로 흐른다(말줄임 없음).
     ///   - subtitle: 스톱워치 옆 보조 문구.
-    ///   - time: 오른쪽 시간 표기 — 형식(`00:00:00`)은 호출부가 만든다.
+    ///   - time: 오른쪽 시간 표기 — 형식(`00:00:00`)은 호출부가 만든다. nil 이면 셀 시간이 없다는 뜻이라
+    ///     구분선·스톱워치 줄을 통째로 숨기고 제목 줄만 그린다(시안에 없는 상태 — 남은 시간 조회 실패용).
     ///   - status: Figma `property1` 축.
-    public init(title: String, subtitle: String, time: String, status: Status = .active) {
+    public init(title: String, subtitle: String, time: String?, status: Status = .active) {
         self.title = title
         self.subtitle = subtitle
         self.time = time
@@ -45,8 +46,10 @@ public struct CountdownCard: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: .ds(.p10)) {
             titleRow
-            divider
-            timeRow
+            if let time {
+                divider
+                timeRow(time)
+            }
         }
         .padding(.ds(.p12))
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -76,7 +79,7 @@ public struct CountdownCard: View {
     }
 
     /// 스톱워치 + 보조 문구 / 오른쪽 시간.
-    private var timeRow: some View {
+    private func timeRow(_ time: String) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: .ds(.p8)) {
                 timerIcon
