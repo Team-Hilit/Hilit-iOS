@@ -128,11 +128,13 @@ extension MyPageFeature {
             }
 
         case .userTappedRemovePortfolio:
-            // 면접 중에는 지울 수 없다(PRD — 삭제 차단 사유는 이것뿐). 안내줄은 재업로드 가능 여부 고지.
+            // 삭제 게이트: 진행 중 면접 → 이번 달 삭제 한도(HLT-107). 놓친 건 서버 409 가 같은 모달로 닿는다.
             if state.isInterviewInProgress {
-                state.presentedModal = .deleteBlocked(canReupload: state.replaceAvailable)
+                state.presentedModal = .deleteBlocked(.interviewInProgress)
+            } else if !state.availability.deleteAvailable {
+                state.presentedModal = .deleteBlocked(.monthlyLimit)
             } else {
-                state.presentedModal = .deleteConfirm(canReupload: state.replaceAvailable)
+                state.presentedModal = .deleteConfirm
             }
             return .none
 
@@ -156,15 +158,22 @@ extension MyPageFeature {
         }
     }
 
-    /// 업로드 버튼 — 이미 등록된 포트폴리오가 있으면 «교체»라 한 달 한 번 규칙을 먼저 묻는다.
+    /// 업로드 버튼 — 교체 기회부터 본다(HLT-113, 계정 단위라 빈 판이어도 막는다). 등록 판만 «교체» 를 묻는다.
     private func reduceUploadRequest(_ state: inout State) -> Effect<Action> {
+        guard state.availability.replaceAvailable else {
+            state.presentedModal = .replaceBlocked
+            return .none
+        }
         guard case .registered = state.portfolio else {
             state.isFilePickerPresented = true
             return .none
         }
-        state.presentedModal = state.replaceAvailable
-            ? .replaceConfirm(remaining: 1)
-            : .replaceBlocked(remaining: 0)
+        // 교체 = READY 삭제 + 등록 — 삭제 게이트(면접 진행 중·삭제 한도)에 걸리면 지우기에서 막혀 409 로 끝난다.
+        guard !state.isInterviewInProgress, state.availability.deleteAvailable else {
+            state.presentedModal = .deleteBlocked(state.isInterviewInProgress ? .interviewInProgress : .monthlyLimit)
+            return .none
+        }
+        state.presentedModal = .replaceConfirm
         return .none
     }
 
@@ -185,8 +194,16 @@ extension MyPageFeature {
             return .run { send in
                 _ = try await portfolioClient.delete(file.id)
                 await send(.inner(.portfolioDeleted))
-            } catch: { _, send in
-                await send(.inner(.portfolioDeleteFailed))
+            } catch: { error, send in
+                // 사유 있는 409 는 차단 모달로, 나머지는 일반 실패 알럿으로.
+                switch error as? PortfolioError {
+                case .deleteLimitExceeded?:
+                    await send(.inner(.portfolioDeleteBlocked(.monthlyLimit)))
+                case .deleteBlockedByInterview?:
+                    await send(.inner(.portfolioDeleteBlocked(.interviewInProgress)))
+                default:
+                    await send(.inner(.portfolioDeleteFailed))
+                }
             }
         case .replaceConfirm:
             state.isFilePickerPresented = true
@@ -240,8 +257,13 @@ extension MyPageFeature {
                     data: file.data
                 )
                 await send(.inner(.uploadAccepted(try await portfolioClient.register(upload))))
-            } catch: { _, send in
-                await send(.inner(.uploadFailed))
+            } catch: { error, send in
+                // 교체 한도 거절은 실패 판·말풍선(반대 안내) 대신 차단 모달(HLT-113).
+                if case .replacementLimitExceeded? = error as? PortfolioError {
+                    await send(.inner(.uploadReplacementLimitExceeded))
+                } else {
+                    await send(.inner(.uploadFailed))
+                }
             }
             .cancellable(id: CancelID.upload, cancelInFlight: true)
         )
@@ -258,7 +280,7 @@ extension MyPageFeature {
         case let .entryLoaded(profile, list, reports):
             state.profile = .init(profile: profile)
             state.portfolio = .init(list: list)
-            state.replaceAvailable = list.replaceAvailable ?? true
+            state.availability = list.availability
             state.isInterviewInProgress = list.portfolios.first?.interviewInProgress ?? false
             state.reports = IdentifiedArray(uniqueElements: reports.compactMap(Report.init(summary:)))
             // 재조회로 사라진 세션의 펼침만 버린다 — 남은 펼침은 그대로 둔다(깜빡임 방지, 홈과 같은 규칙).
@@ -286,6 +308,8 @@ extension MyPageFeature {
             state.portfolioPreview = .init(url: url)
             return .none
 
+        case let .portfolioDeleteBlocked(reason): return presentServerDeleteBlock(&state, reason)
+
         case .portfolioDeleteFailed:
             state.alert = .plain(message: "잠시 후 다시 시도해 주세요.")
             return .none
@@ -295,6 +319,13 @@ extension MyPageFeature {
 
         case let .uploadAccepted(processing), let .uploadStatusPolled(processing):
             return applyUploadProcessing(&state, processing)
+
+        case .uploadReplacementLimitExceeded:
+            guard case .uploading = state.portfolio else { return .none }
+            state.portfolio = .empty // 앞 포폴을 지웠을 수 있다 — 판은 재조회가 서버 그대로 세운다.
+            state.availability.replaceAvailable = false
+            state.presentedModal = .replaceBlocked
+            return fetchEntry()
 
         case .uploadFailed:
             guard case let .uploading(file, _) = state.portfolio else { return .none }
@@ -328,6 +359,16 @@ extension MyPageFeature {
             state.isPortfolioTooltipPresented = true
             return .none
         }
+    }
+
+    /// 서버의 사유 있는 삭제 거절 — 낡은 목록 값을 고치고 날짜는 재조회가 채운다.
+    private func presentServerDeleteBlock(_ state: inout State, _ reason: DeleteBlockReason) -> Effect<Action> {
+        switch reason {
+        case .interviewInProgress: state.isInterviewInProgress = true
+        case .monthlyLimit: state.availability.deleteAvailable = false
+        }
+        state.presentedModal = .deleteBlocked(reason)
+        return fetchEntry()
     }
 
     // MARK: - effects
