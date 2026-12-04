@@ -33,6 +33,11 @@ public enum SpeechCaptureEvent: Equatable, Sendable {
     case speechEnded
     /// 엔진 시작 실패(권한 거부·세션 구성 실패 등) — 방출 후 스트림이 종료된다.
     case captureFailed(String)
+    /// 시스템이 오디오 세션을 끊었다(수신 전화 수락·알람·Siri 등) — 마이크 입력과 질문 재생이 함께 멈춘다.
+    /// 되살리지 않는다 — 소비처가 진행을 동결해 끝낸다(스트림은 `stopCapture` 가 닫는다). 멈춘 재생기는
+    /// Implementation 이 스스로 정리하니 소비처가 `stopPlayback` 을 따로 부를 필요는 없다. 인터럽트의 «끝» 은 알리지 않는다.
+    /// 배너형 수신 전화는 수락 전까지 이 이벤트를 만들지 않는다(`startCapture` 가 알림 인터럽트 면제를 건다).
+    case interrupted
 }
 
 /// 세션 전구간 오디오 산출물 — 통짜 영상 합성 입력(스펙 §①·②).

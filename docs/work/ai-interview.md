@@ -64,7 +64,7 @@ Session --delegate(.aborted)-----------------▶ 코디네이터 --delegate(.clo
 | **JDClient** (DomainJD) | JD 링크 크롤링·정제·**서버 캐싱** (S1은 캐싱만 — 분석은 세션 생성 시, PRD §3.1) | `validate(url)→JDValidation` — reason: `CRAWLING_FAILED`·`CONTENT_TOO_SHORT`·`EXTRACTION_FAILED` | S1 | ✅ |
 | **PortfolioClient** (DomainPortfolio) | PDF 등록(202)·상태 폴링·목록(재설치 복구)·삭제 | `register(PortfolioUpload)→PortfolioProcessing` · `status(id)` · `list()→[Portfolio]` · `delete(id)` | S2·설정 | ✅ |
 | **InterviewClient** (DomainInterview) | 세션 생성(= S0~S3 **일괄 수집** + 연관성 검사, PRD §3.8 — 직군·연차는 프로필 스냅샷)·준비 폴링·답변 제출(턴 루프)·질문 오디오·레포트 목록 | `createSession(InterviewConfig)→202` · `sessionStatus(id)` · `submitAnswer` · `questionAudioStream` · `reportList()→[InterviewReportSummary]` | S3.5/S4·Part2·마이페이지 | ✅ 신스펙 정합(2026-08-02) |
-| **SpeechClient** (DomainSpeech) | 음성 입출력 | `startCapture()→AsyncStream<SpeechCaptureEvent>` · `stopCapture()` · `play(Data)` / `playStream(url:headers:)→AsyncStream<PlaybackEvent>` · `startSessionAudioRecording()`/`finishSessionAudioRecording()→SessionAudioRecording?` · `startAnswerRecording()`/`answerAudio()→Data?` · `stopPlayback()` — 예정: `transcribe()` (STT 30% 판정은 서버 `STT_RESET` 로 이관 — confidence 집계 폐기) | Part2 | 마이크 캡처 ✅ · 서버 TTS 재생 ✅(2026-08-02) · 세션·답변 m4a 실녹음 ✅(2026-08-05, 작업B 슬라이스1) · 발화 감지 기반 «답변 완료하기» 게이팅 ✅(2026-11-19, 진폭 비율) · STT 는 작업B 슬라이스a 예정 |
+| **SpeechClient** (DomainSpeech) | 음성 입출력 | `startCapture()→AsyncStream<SpeechCaptureEvent>` · `stopCapture()` · `play(Data)` / `playStream(url:headers:)→AsyncStream<PlaybackEvent>` · `startSessionAudioRecording()`/`finishSessionAudioRecording()→SessionAudioRecording?` · `startAnswerRecording()`/`answerAudio()→Data?` · `stopPlayback()` — 예정: `transcribe()` (STT 30% 판정은 서버 `STT_RESET` 로 이관 — confidence 집계 폐기) | Part2 | 마이크 캡처 ✅ · 서버 TTS 재생 ✅(2026-08-02) · 세션·답변 m4a 실녹음 ✅(2026-08-05, 작업B 슬라이스1) · 발화 감지 기반 «답변 완료하기» 게이팅 ✅(2026-11-19, 진폭 비율) · 오디오 세션 인터럽트(수신 전화 등) 감지 → 동결 ✅(2026-12-04) · STT 는 작업B 슬라이스a 예정 |
 | **PermissionClient** (DomainPermission) | 카메라·마이크 권한 — **iOS 는 사용 시점 요청**(PRD §8, 심사 리젝 방지) + 설정 유도 | `status(MediaPermission)` · `request(MediaPermission)→Bool` · `openSettings()` | 준비 화면(P0) | ✅ |
 | **RecordingClient** (DomainRecording) | 전면 카메라 프리뷰 + 비디오 전용 캡처·백그라운드 경계마다 세그먼트 분할·정지 시 세션 오디오 사후 합성(A안-2, 30일 보존) | `startPreview()→CameraPreviewHandle?` · `stopPreview()` · `startRecording(sessionId, resumingAtSeconds)→Double`(이전까지 누적 녹화초 — 재개 지점을 못 이어받으면 throw) · `suspendRecording(RecordingAudioSegment?)→Double?`(현 세그먼트 마감, 반환은 누적초) · `stopRecording(finalAudio:)→RecordingRef`(전 세그먼트 합성) · `discardRecording()` · `purgeRecordings(sessionId:)`(앱이 죽어 원장 없이 남은 파일 전용) | P0·P1·P4 | 프리뷰 ✅ · 녹화·합성 ✅(2026-08-05, 작업B 슬라이스1) · 세그먼트 분할·재개 ✅(2026-08-09, 면접 재개) |
 | **ScoringClient** | 세션 제출·보고서 → [ai-interview-report](ai-interview-report.md) | `submit(session)` · `report(id)→Report` | P4·Part3 | 예정 |
@@ -197,7 +197,7 @@ enum Phase {
 - **답변 완료 버튼 게이팅**(발화 시작 후에만 노출)은 STT 가 아니라 **마이크 진폭 감지**로 구현했다 ✅(2026-11-19 — 피크 8% 이상 연속 2버퍼, 상세 [[interview#음성 캡처]]·[[interview#세션]]). **필러/마무리 멘트**는 STT partial 신호 의존 — 작업 B.
 
 ### (d) 세션 무결성 — P2 중단 = 이탈 신호(기록은 서버 보존)
-`scenePhase` + `AVAudioSession` interruption(전화·백그라운드·네트워크) 구독 → 모든 CancelID cancel + `.delegate(.aborted)`. (논의 N: 전화 차단 기술적 불가하면 이 경로 확정.)
+`scenePhase`(백그라운드)·오디오 세션 인터럽트(전화·알람 등) 구독 → 모든 CancelID cancel 후 동결 → `.delegate(.interrupted)` ✅(백그라운드 2026-08-08 · 오디오 인터럽트 2026-12-04, #173). 네트워크 단절은 오버레이 몫이다. (논의 N 결론: 전화는 **차단할 수 없다** — 다만 배너형은 `setPrefersNoInterruptionsFromSystemAlerts` 로 수락 전까지 세션 인터럽트를 미룬다 → [[interview#음성 캡처]].)
 ⚠️ `aborted` 는 **기록 폐기가 아니다** — PRD §3.7 상 그때까지의 턴은 서버가 보존한다. 남은 `aborted` 소비처는 네트워크 오버레이 «중단하기» 하나다(2026-08-09).
 ⚠️ **8분 전 중도 이탈은 2026-08-09 부터 세션을 끝내지 않는다** — BACK_EXIT 제출을 걷어내고 백그라운드 동결과 같은 경로로 홈에 내보내, 홈 «진행 중» 카드가 `sessionId` 로 재개한다. 차감 확정은 홈 [처음부터 시작](USER_EXIT) 으로 밀렸다. 경고 모달 문구(«지금 나가면 방금 쓴 이용권 한장이 사라져요»)는 아직 옛 동작 기준 — 디자이너 확정 대기.
 
@@ -231,7 +231,7 @@ enum Phase {
 |---|---|---|
 | **TTS-only** (Part2 디자인방향성·P1#9) | SpeechClient에 TTS 필수 + 5/15초 타이밍이 TTS *완료* 기준 | 🔴 Session 착수 전 |
 | **E** 10질문 vs 3·5단계 배분 / **F** 복수 프로젝트 지정 | `followUp` depth·예산 로직, 턴 루프 종료 조건 | 🔴 Session 착수 전 |
-| **N** 전화 수신 차단 가능? | P2 abort 경로(구독 vs 차단) | 🔴 Session 착수 전 |
+| ~~**N** 전화 수신 차단 가능?~~ → 차단 불가, 배너형은 수락 전까지 지연(2026-12-04) | 인터럽트 구독 → 동결(§6 (d)) | ✅ 완료 |
 | **H/I** STT 30% 측정·귀책 | SpeechRecognition confidence 제공 여부 | 🟠 인터페이스 확정 시 |
 | **A** 정상완료 vs 포기 구분 | `EndStatus` + Scoring 트리거 | 🟠 P4 착수 전 |
 | **J** Scoring 시점(Part2/3 경계) | Session→Report delegate 계약 | 🟠 P4 착수 전 |

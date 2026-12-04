@@ -251,6 +251,9 @@ public struct InterviewSessionFeature {
             case speechDetected
             /// 마이크 캡처 시작 실패(`SpeechCaptureEvent.captureFailed`) — 발화 감지가 불가능하니 버튼을 상시 노출로 돌린다.
             case micCaptureFailed
+            /// 시스템이 오디오 세션을 끊었다(`SpeechCaptureEvent.interrupted` — 수신 전화 수락·알람 등) — 질문 재생과 마이크가
+            /// 함께 멈춰 되살릴 길이 없으니 백그라운드와 같은 동결로 홈에 내보낸다(`reduceAudioInterrupted`).
+            case audioInterrupted
             /// 8분 해금 토스트 유지 시간 경과.
             case exitNoticeExpired
             /// 답변 제출 성공 — 다음 질문 재생 또는 세션 종료(endType) 분기.
@@ -462,6 +465,9 @@ extension InterviewSessionFeature {
         case .micCaptureFailed:
             state.isMicCaptureFailed = true
             return .none
+
+        case .audioInterrupted:
+            return reduceAudioInterrupted(&state)
 
         case .exitNoticeExpired:
             guard state.toast == .exitUnlocked else { return .none }
@@ -902,6 +908,7 @@ extension InterviewSessionFeature {
 
     /// 마이크 캡처 구독 — 세션 전구간. 발화 시작(`speechStarted`)·캡처 실패는 inner 로 올려 «답변 완료하기»
     /// 노출을 결정하고, 나머지(레벨·발화 종료)는 로그만 남긴다. 침묵 10초 확정을 도입할 때 `speechEnded` 를 승격한다.
+    /// 시스템 인터럽트(`interrupted`)도 inner 로 올려 동결로 잇는다 — 안 올리면 질문 재생 완료를 영영 기다리고 마이크는 죽은 채 남는다.
     /// 정지는 코디네이터 stopCaptureDevices + 취소 양쪽.
     ///
     /// `startsSessionAudio` 를 별도 effect 로 떼지 않는 이유: `startSessionAudioRecording` 은 캡처 엔진이
@@ -927,6 +934,9 @@ extension InterviewSessionFeature {
                 case let .captureFailed(reason):
                     Self.micLogger.error("마이크 캡처 시작 실패: \(reason)")
                     await send(.inner(.micCaptureFailed))
+                case .interrupted:
+                    Self.micLogger.notice("오디오 세션 인터럽트 — 면접 동결")
+                    await send(.inner(.audioInterrupted))
                 }
             }
         }

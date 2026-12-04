@@ -8,6 +8,7 @@
 import AVFoundation
 import ComposableArchitecture
 import DomainSpeechInterface
+import os
 
 extension SpeechClient: @retroactive DependencyKey {
     /// 단일 매니저(캡처·재생)를 공유하는 liveValue — 세션 화면 재진입에도 같은 매니저를 쓴다.
@@ -43,6 +44,8 @@ actor AudioCaptureManager {
     private let answerRecorder = TapFileRecorder()
     /// 현재 엔진의 발화 감지기 — tap 클로저와 같은 인스턴스. 판정 게이트는 답변 구간이 연다.
     private var detector: SpeechActivityDetector?
+    /// 시스템 인터럽트 관측기 — 엔진과 수명이 같다(`stopEngine` 이 가장 먼저 뗀다).
+    private var interruptionObserver: AudioInterruptionObserver?
     /// 진단 탐침(HILIT_STT_PROBE) — 켜졌을 때만 붙는다. 제품 동작에 관여하지 않는다.
     private var transcriptionProbe: MicTranscriptionProbe?
 
@@ -59,6 +62,15 @@ actor AudioCaptureManager {
             //   양쪽을 지원하는 기기(AirPods)에서 CoreAudio 가 HFP 를 우선해 면접관 음성이 통화 음질로 떨어지고,
             //   답변 녹음까지 8/16kHz 모노가 되어 서버 STT 정확도와 최종 영상 음질이 같이 내려간다.
             try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
+            // 알림 인터럽트 면제 — 배너형(다이나믹 아일랜드) 수신 전화는 사용자가 수락하기 전까지 세션을 끊지 않고,
+            // 그동안 벨소리는 무음이 된다(벨소리가 면접 녹음·STT 에 섞이지도 않는다). 전체 화면형 수신·수락은 면제가 안 돼
+            // 여전히 끊기므로 `interrupted` 가 받는다. 실패해도 캡처는 막지 않는다 — 그저 배너 수신도 인터럽트가 될 뿐이다.
+            try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+            // 면제가 실제로 걸렸는지 읽어 남긴다 — 실기기에서 «수신 배너에도 세션이 끊긴다» 면 먼저 이 값을 본다.
+            let observation = AudioInterruptionObserver.supportsLifecycleNotifications ? "생명주기(iOS 27+)" : "interruptionNotification"
+            Logger.audioSession.notice(
+                "알림 인터럽트 면제 \(session.prefersNoInterruptionsFromSystemAlerts) — 인터럽트 관측: \(observation, privacy: .public)"
+            )
             try session.setActive(true)
 
             let engine = AVAudioEngine()
@@ -90,6 +102,8 @@ actor AudioCaptureManager {
             self.detector = detector
             self.continuation = continuation
             self.transcriptionProbe = probe
+            // 시스템이 세션을 끊으면(수신 전화 수락·알람 등) 마이크 tap 이 말없이 멈춘다 — 스트림으로 알려 소비처가 동결하게 한다.
+            self.interruptionObserver = AudioInterruptionObserver { continuation.yield(.interrupted) }
             // 소비자가 for-await 를 취소(effect 취소)해도 엔진이 남지 않게 정지를 건다.
             continuation.onTermination = { _ in
                 Task { await self.stopCapture() }
@@ -142,6 +156,9 @@ actor AudioCaptureManager {
     }
 
     private func stopEngine() {
+        // 관측은 가장 먼저 뗀다 — 아래 `setActive(false)` 가 «우리가 끈» 신호를 인터럽트로 올리지 않게.
+        interruptionObserver?.stop()
+        interruptionObserver = nil
         // 캡처가 사라지는 유일한 길목(정지·재진입 공통) — 진행 중 기록은 쓸모가 없으니 파일까지 폐기한다.
         // 살려두면 재시작 후 옛 파일에 이어 붙고 첫 버퍼 시각도 옛것이라 립싱크가 정지 공백만큼 어긋난다.
         sessionRecorder.discard()
@@ -154,6 +171,8 @@ actor AudioCaptureManager {
         self.engine = nil
         self.tapFormat = nil
         self.detector = nil
+        // 알림 인터럽트 면제는 면접 캡처 동안만 — 세션을 끄기 전에 되돌린다(앱이 쓰는 다른 오디오에 남기지 않는다).
+        try? AVAudioSession.sharedInstance().setPrefersNoInterruptionsFromSystemAlerts(false)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -272,127 +291,5 @@ final class SpeechActivityDetector: @unchecked Sendable {
         isSpeaking = false
         loudStreak = 0
         silenceElapsed = 0
-    }
-}
-
-/// tap 버퍼 → m4a(AAC) 파일 기록기 — iOS 는 mp3 인코딩 미지원이라 AAC(스펙 결정, 스웨거 m4a 명시).
-/// 세션 전구간(finishKeepingFile — 합성 입력)과 답변 구간(finishTakingData — STT 제출) 겸용.
-/// tap 콜백(오디오 스레드)과 시작/종료(액터)가 만나는 지점이라 락으로 좁게 보호한다 (@unchecked 근거).
-final class TapFileRecorder: @unchecked Sendable {
-    private let lock = NSLock()
-    private var file: AVAudioFile?
-    private var url: URL?
-    /// 첫 버퍼의 호스트시각(초) — 립싱크 오프셋 보정 기준(스펙 §①).
-    private var firstBufferHostSeconds: Double?
-    /// AI 발화(질문 TTS·마무리 멘트) 구간 — 입력 대신 같은 길이의 무음을 기록한다. 토글 소유는 세션 리듀서.
-    private var isMuted = false
-    /// 무음 버퍼 재사용 캐시 — tap 주기마다 할당하지 않으려고 들고 있는다(포맷·용량이 어긋나면 재할당).
-    private var silenceBuffer: AVAudioPCMBuffer?
-
-    /// 새 기록 시작 — 이전 기록이 남아 있으면 버린다.
-    func begin(url: URL, format: AVAudioFormat) {
-        lock.lock()
-        defer { lock.unlock() }
-        try? FileManager.default.removeItem(at: url)
-        // AVAudioFile 이 PCM 버퍼를 AAC 로 인코딩해 쓴다.
-        file = try? AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: format.sampleRate,
-            AVNumberOfChannelsKey: format.channelCount
-        ], commonFormat: format.commonFormat, interleaved: format.isInterleaved)
-        self.url = file == nil ? nil : url
-        firstBufferHostSeconds = nil
-    }
-
-    /// 무음 구간 토글 — 진행 중 기록에 즉시 반영된다. 기록 미시작이어도 플래그만 남고 무해하다.
-    func setMuted(_ muted: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        isMuted = muted
-    }
-
-    func write(_ buffer: AVAudioPCMBuffer, at when: AVAudioTime) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let file else { return }
-        // 포맷이 어긋나면 write 는 Swift error 가 아니라 NSException 을 던져 try? 로도 못 막는다 —
-        // 이 경우 기록을 포기(스탬프도 안 찍음 → 산출물 nil, 서버 판정·합성 스킵 폴백)한다.
-        guard buffer.format == file.processingFormat else { return }
-        // 스탬프는 소리 유무가 아니라 «타임라인이 언제 열렸나» 라서 무음 구간에서도 찍는다.
-        if firstBufferHostSeconds == nil {
-            firstBufferHostSeconds = AVAudioTime.seconds(forHostTime: when.hostTime)
-        }
-        guard isMuted else {
-            try? file.write(from: buffer)
-            return
-        }
-        // 무음도 «같은 길이»를 기록한다 — 건너뛰면 m4a 가 벽시계보다 짧아져 이후 오디오가 통째로
-        // 앞으로 밀리고 립싱크·startSec 정렬이 무너진다. 원본 버퍼는 뒤이어 감지기·탐침이 읽으므로 손대지 않는다.
-        if let silence = silence(frameLength: buffer.frameLength, format: file.processingFormat) {
-            try? file.write(from: silence)
-        }
-    }
-
-    /// 길이를 맞춘 무음 버퍼 — 캐시를 재사용하되 매번 명시적으로 0 을 채운다
-    /// (AVAudioPCMBuffer 메모리는 0 이 보장되지 않고, 재사용분엔 직전 프레임이 남아 있다).
-    /// 할당 실패(사실상 없음)면 nil — 그 한 버퍼만 건너뛴다(에코를 남기는 쪽보다 낫다).
-    private func silence(frameLength: AVAudioFrameCount, format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let buffer: AVAudioPCMBuffer
-        if let cached = silenceBuffer, cached.format == format, cached.frameCapacity >= frameLength {
-            buffer = cached
-        } else {
-            guard let allocated = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameLength) else { return nil }
-            silenceBuffer = allocated
-            buffer = allocated
-        }
-        buffer.frameLength = frameLength
-        // `mutableAudioBufferList` 의 mDataByteSize 는 frameLength 가 아니라 **frameCapacity** 기준이라
-        // (AVAudioBuffer.h) 매번 전량을 0 으로 덮는다 — frameLength 만큼만 지우는 «최적화» 는 캐시에
-        // 남은 직전 프레임을 되살릴 수 있다.
-        for audioBuffer in UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList) {
-            memset(audioBuffer.mData, 0, Int(audioBuffer.mDataByteSize))
-        }
-        return buffer
-    }
-
-    /// 기록을 닫고 (파일 URL, 첫 버퍼 시각) 반환 — 파일은 유지(합성부가 삭제). 기록 없음·실패는 nil.
-    func finishKeepingFile() -> (URL, Double)? {
-        lock.lock()
-        defer { lock.unlock() }
-        file = nil   // AVAudioFile 은 해제 시점에 닫힌다
-        defer { url = nil; firstBufferHostSeconds = nil }
-        guard let url else { return nil }
-        guard let firstBufferHostSeconds else {
-            // 버퍼를 한 번도 못 받은 기록 — 넘길 산출물이 없으니 파일도 여기서 지운다. 밖에선 URL 을 모르고,
-            // 유일 파일명이라 다음 begin 의 덮어쓰기도 없어 안 지우면 그대로 샌다.
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        return (url, firstBufferHostSeconds)
-    }
-
-    /// 기록을 닫고 내용을 돌려준 뒤 파일 즉시 삭제 — 기록 없음·실패는 nil.
-    func finishTakingData() -> Data? {
-        lock.lock()
-        defer { lock.unlock() }
-        file = nil
-        let data = url.flatMap { try? Data(contentsOf: $0) }
-        if let url { try? FileManager.default.removeItem(at: url) }
-        url = nil
-        firstBufferHostSeconds = nil
-        return data
-    }
-
-    /// 진행 중 기록 폐기 — 파일 삭제(멱등). stopCapture 정리 경로.
-    func discard() {
-        lock.lock()
-        defer { lock.unlock() }
-        file = nil
-        if let url { try? FileManager.default.removeItem(at: url) }
-        url = nil
-        firstBufferHostSeconds = nil
-        // 매니저는 앱 수명 인스턴스다 — 마무리 멘트 무음(해제 없음)으로 끝난 세션의 true 가 다음 면접까지
-        // 남지 않게 여기서 되돌린다. (기록 «시작» 시 리셋은 하지 않는다 — 토글 소유는 세션 리듀서)
-        isMuted = false
     }
 }
