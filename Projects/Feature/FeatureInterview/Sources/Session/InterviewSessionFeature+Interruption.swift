@@ -12,9 +12,10 @@ import Foundation
 
 // @lat: [[interview#세션]]
 // depends-on: [[interview#코디네이터]] — 동결 뒤 다음 상태는 코디네이터가 받는 `delegate(.interrupted)` 하나뿐이다.
-// 세션 동결 — 진행 중인 면접을 **끝내지 않고** 세그먼트만 닫아 홈으로 내보낸다. 들어오는 문은 둘이다:
-// 백그라운드 진입(스펙 ② — 카메라 캡처가 즉시 끊겨 «유예» 가 없다. 모든 백그라운드 = 세그먼트 경계)과
-// 8분 전 중도 이탈(2026-08-09 개정 — 아래 `reduceUserLeave`). 랩업·합성 중은 예외(이미 종료 확정).
+// 세션 동결 — 진행 중인 면접을 **끝내지 않고** 세그먼트만 닫아 홈으로 내보낸다. 들어오는 문은 셋이다:
+// 백그라운드 진입(스펙 ② — 카메라 캡처가 즉시 끊겨 «유예» 가 없다. 모든 백그라운드 = 세그먼트 경계),
+// 8분 전 중도 이탈(2026-08-09 개정 — 아래 `reduceUserLeave`), 오디오 세션 인터럽트(2026-12-04 — 아래
+// `reduceAudioInterrupted`). 랩업·합성 중은 예외(이미 종료 확정).
 extension InterviewSessionFeature {
     func reduceSceneBackgrounded(_ state: inout State) -> Effect<Action> {
         if state.isFinishing { return .none }
@@ -31,6 +32,21 @@ extension InterviewSessionFeature {
         // 복귀를 기다린다. 사용자 이탈과 갈리는 유일한 지점이다(그쪽은 «나가기» 를 반드시 이행해야 한다).
         guard state.hasStarted else { return .none }
         return freezeAndLeave(&state)
+    }
+
+    /// 시스템이 오디오 세션을 끊었다(수신 전화 수락·알람·Siri 등, 2026-12-04) — **백그라운드와 같은 동결**이다.
+    /// 앱은 앞에 떠 있어도(수신 배너·통화 다이나믹 아일랜드는 `scenePhase` 를 안 바꾼다) 질문 TTS 는 완료도 실패도 알리지 않고
+    /// 멈추고 마이크 tap 은 끊겨, 그냥 두면 `asking` 에서 영영 기다리고 답변 차례의 마이크는 죽은 채 시계만 12분 상한을 향해 간다.
+    /// 제자리 복구(세션 재활성 → 엔진 재시작 → 질문 재생)를 택하지 않은 이유 넷:
+    /// ① 인터럽트의 «끝» 신호에 기대지 않는다 — 옛 알림은 끝이 안 오면 중단 상태에 갇힌다고 Apple 문서가 경고한다.
+    /// ② 세션 오디오 기록기는 버퍼를 이어 붙이기만 해서 tap 이 끊긴 시간만큼 m4a 가 벽시계보다 짧아진다 — 그 뒤 오디오가
+    ///    영상과 서버 시간 마킹에서 통째로 밀린다. 동결은 세그먼트 쌍을 그 자리에서 닫는다.
+    /// ③ 시계가 멈춘다 — 통화 시간이 12분 상한을 갉아먹지 않는다.
+    /// ④ 통화 중엔 `playAndRecord` 활성화가 `InsufficientPriority` 로 실패한다 — 제자리 복구는 그 실패의 출구도 따로 만들어야 한다.
+    /// 백그라운드와 같은 경로라 가드(종료 확정 구간 무시·랩업 즉시 마감·시작 전 무시)도 그대로 따른다 — 이중 도착(백그라운드와
+    /// 겹침)은 `isInterrupted` 가 `reduceInner` 첫 줄에서 막는다.
+    func reduceAudioInterrupted(_ state: inout State) -> Effect<Action> {
+        reduceSceneBackgrounded(&state)
     }
 
     /// 8분 전 중도 이탈 «그대로 나가기» — **서버 세션을 끝내지 않는다**(2026-08-09 개정).
