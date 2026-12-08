@@ -185,6 +185,10 @@ struct AnswerRecordingSmoke: View {
                 case .captureFailed(let reason):
                     phase = .failed("캡처 시작 실패: \(reason)")
                     log("캡처 시작 실패: \(reason)")
+                case .interrupted:
+                    // 수신 전화 수락·알람 등 — 프로덕션은 동결로 나가지만 스모크는 take 를 실패로 표시한다.
+                    phase = .failed("오디오 세션 인터럽트 — 캡처 중단")
+                    log("오디오 세션 인터럽트 — 캡처 중단")
                 }
             }
         }

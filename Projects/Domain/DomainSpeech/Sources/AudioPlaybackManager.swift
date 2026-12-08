@@ -7,6 +7,7 @@
 
 import AVFoundation
 import DomainSpeechInterface
+import os
 
 /// 단일 재생 소유자 — 질문 TTS(chunked 스트림)와 요약 질문·마무리 멘트(base64 mp3)를 액터가 재생한다.
 /// 스트림 소비자의 for-await 취소는 재생을 멈추지 않는다 — 마무리 멘트 fire-and-forget 의 근거.
@@ -18,6 +19,8 @@ actor AudioPlaybackManager {
     private var streamPlayer: AVPlayer?
     private var streamObservers: [any NSObjectProtocol] = []
     private var streamStatusObservation: NSKeyValueObservation?
+    /// 재생이 도는 동안의 시스템 인터럽트 관측 — 재생기와 수명이 같다(`stop()` 이 뗀다).
+    private var interruptionObserver: AudioInterruptionObserver?
 
     /// base64 디코딩된 mp3 재생 — 완료/실패 1회 방출 후 스트림이 닫힌다. 재호출은 기존 재생 교체.
     func play(_ data: Data) -> AsyncStream<PlaybackEvent> {
@@ -38,6 +41,7 @@ actor AudioPlaybackManager {
             SpeechDiagnostics.log("🔊 [TTS] ▶︎ 멘트 재생 시작 (\(data.count) bytes)")
             dataPlayer = player
             dataPlayerDelegate = delegate
+            observeInterruption()
         } catch {
             continuation.yield(.failed(String(describing: error)))
             continuation.finish()
@@ -83,12 +87,15 @@ actor AudioPlaybackManager {
         player.play()
         SpeechDiagnostics.log("🔊 [TTS] ▶︎ 질문 재생 시작")
         streamPlayer = player
+        observeInterruption()
         return stream
     }
 
     /// 재생 정지 — 미재생 상태에서 불러도 안전(멱등). 진행 중이던 스트림은 이벤트 없이 닫히지 않고
     /// 그대로 남지만, 소비 effect 는 화면 전환으로 이미 취소된 뒤라 누수가 없다.
     func stop() {
+        interruptionObserver?.stop()
+        interruptionObserver = nil
         dataPlayer?.stop()
         dataPlayer = nil
         dataPlayerDelegate = nil
@@ -102,12 +109,24 @@ actor AudioPlaybackManager {
         streamStatusObservation = nil
     }
 
+    /// 시스템이 세션을 끊으면(수신 전화 수락·알람 등) 재생기를 버린다. 인터럽트로 멈춘 재생기는 완료도 실패도 알리지 않아
+    /// 소비처가 영영 기다리게 되는데, 그걸 끊는 건 인터럽트를 받은 세션의 동결(effect 취소)이고 — 여기는 그 뒤에 멈춘
+    /// 재생기가 남아 인터럽트가 끝난 뒤 스스로 되살아나 홈에서 말하지 않게 하는 정리다. 이벤트는 내지 않는다(재시도·오버레이로 새지 않게).
+    private func observeInterruption() {
+        interruptionObserver = AudioInterruptionObserver { [weak self] in
+            Task { await self?.stop() }
+        }
+    }
+
     /// 캡처(AudioCaptureManager)와 **같은 설정** — 재생과 마이크가 한 세션을 공유하므로 옵션이 갈리면
     /// 어느 쪽이 나중에 활성화되느냐에 따라 라우팅이 달라진다. 옵션별 근거는 `SpeechClientLive.startCapture()` 주석.
     private func activatePlaybackSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP])
         try session.setActive(true)
+        // 알림 인터럽트 면제는 캡처가 건다(여기서 건드리지 않는다 — 캡처가 없는 마무리 멘트 뒤에 켜진 채 남으면 홈에서 벨소리가 무음이 된다).
+        // 카테고리 재설정이 그 값을 지우지 않는지 실기기 로그로 볼 수 있게 읽어만 남긴다.
+        Logger.audioSession.info("재생 세션 활성 — 알림 인터럽트 면제 \(session.prefersNoInterruptionsFromSystemAlerts)")
     }
 
     private enum PlaybackSetupError: Error {
